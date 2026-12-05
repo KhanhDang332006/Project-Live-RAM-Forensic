@@ -22,11 +22,11 @@ Phương pháp tái hiện theo bài báo:
 ## Luồng xử lý
 
 ```
-chạy mẫu trong VM ──► chụp RAM (.vmem) ──► tools/keyscan.py ──► keys.json ──┐
-        │                                                             ▼
-        └──► file bị mã hóa (*.locked) ──────────────────────► decrypt.py ──► file gốc + report.csv
-                                                                      ▲
-samples/plain/ ──► make_manifest.py ──► manifest.csv (SHA-256 gốc) ───┘
+chạy mẫu trong VM ──► capture.ps1 chụp RAM (.vmem) ──► keyscan ──► keys.json ──┐
+        │                                                               ▼
+        └──► file bị mã hóa ──► analyze.py (phạm vi) ──────────► decrypt.py ──► file gốc + report.csv
+                                                                        ▲
+gen_corpus.ps1 / make_manifest.py ──► manifest.csv (SHA-256 gốc) ───────┘
 
 mọi bằng chứng (dump, ảnh đĩa, pcap) ──► hash_evidence.py ──► custody_log.csv
 ```
@@ -41,10 +41,15 @@ mọi bằng chứng (dump, ảnh đĩa, pcap) ──► hash_evidence.py ──
 ├── DATA_CONTRACT.md        # hợp đồng dữ liệu giữa các script
 ├── requirements.txt
 ├── tools/
-│   ├── aes_schedule.py     # sinh AES key schedule chuẩn Rijndael (verify FIPS-197)
-│   ├── keyscan.py          # Part 1: dò khóa AES trong dump RAM
-│   ├── make_manifest.py    # tạo manifest.csv cho bộ file mồi
-│   ├── decrypt.py          # Part 3: giải mã file .locked bằng khóa ứng viên
+│   ├── gen_corpus.ps1      # tạo bộ file mồi quy mô lớn + manifest (chạy trong victim, trước khi nhiễm)
+│   ├── capture.ps1         # chụp RAM máy ảo định kỳ qua VMware snapshot (chạy trên máy host)
+│   ├── make_manifest.py    # tạo manifest.csv cho bộ file mồi có sẵn
+│   ├── aes_schedule.py     # sinh AES key schedule chuẩn Rijndael (nền tảng cho keyscan)
+│   ├── keyscan.cpp         # Part 1: dò khóa AES trong dump RAM (bản C++, biên dịch ra keyscan.exe / keyscan)
+│   ├── decrypt.py          # Part 3: giải mã file bằng khóa ứng viên
+│   ├── analyze.py          # phân tích phạm vi mã hóa toàn corpus (full/partial/untouched + IV + khôi phục)
+│   ├── analyze_structure.py# so cấu trúc 1 file gốc/đã khóa/đã giải (size, header, magic, entropy)
+│   ├── salvage_tail.py     # cứu file bị hỏng khối cuối (padding) nhưng nội dung còn nguyên
 │   └── hash_evidence.py    # chain of custody: hash + ghi log bằng chứng
 ├── tests/
 │   ├── keyholder.py        # sinh test-vector, --hold giữ khóa trong RAM (test keyscan)
@@ -56,6 +61,13 @@ mọi bằng chứng (dump, ảnh đĩa, pcap) ──► hash_evidence.py ──
     ├── plain/              # file mồi gốc (pdf, doc, docx, xls, xlsx, txt, jpg)
     └── encrypted/          # file đã bị mã hóa (*.locked)
 ```
+
+> **keyscan** là bản C++ (`keyscan.cpp`). Biên dịch một lần rồi dùng file nhị phân:
+> ```bash
+> g++ -O2 -o keyscan tools/keyscan.cpp        # Linux/Kali -> ./keyscan
+> # Windows: g++ -O2 -o tools/keyscan.exe tools/keyscan.cpp
+> ```
+> `aes_schedule.py` là bản tham chiếu Python của cùng thuật toán (dùng để kiểm chứng FIPS-197), không cần chạy khi điều tra.
 
 ## Cài đặt
 
@@ -84,31 +96,89 @@ Mọi lệnh bên dưới chạy từ thư mục gốc của repo.
 
 ## Sử dụng
 
-### Tạo manifest cho bộ file mồi
+Chuỗi điều tra đầy đủ gồm 5 bước, mỗi bước một công cụ. Dưới đây theo đúng thứ tự demo NotPetya.
 
-Chạy **trước khi** mã hóa, để có SHA-256 gốc làm chuẩn so sánh sau khi giải mã.
+### Bước 1 — Tạo bộ file mồi + manifest (trong victim, trước khi nhiễm)
+
+`gen_corpus.ps1` sinh ~4.600 file quy mô lớn (nhiều thư mục, nhiều đuôi) kèm manifest ground-truth, dùng seed cố định nên lần nào chạy cũng ra bộ **y hệt** (tái tạo được sau mỗi lần revert snapshot). Nó tự copy các file thật trong `demo_bait/` vào corpus để demo có file mở được.
+
+```powershell
+# chạy trong VICTIM, lúc máy còn sạch:
+powershell -ExecutionPolicy Bypass -File gen_corpus.ps1
+powershell -ExecutionPolicy Bypass -File gen_corpus.ps1 -SmallCount 2000 -MedCount 300 -BigCount 20   # bộ nhẹ hơn
+```
+
+Nếu đã có sẵn bộ file mồi (không cần sinh mới), dùng `make_manifest.py` để lập manifest:
 
 ```bash
 python tools/make_manifest.py                              # samples/plain -> manifest.csv
 python tools/make_manifest.py --src <thư mục> --out manifest.csv
 ```
 
-Script cảnh báo khi thiếu một trong 7 loại file, khi có file ngắn hơn 16 byte, và từ chối chạy nếu thư mục gốc lẫn file `.locked`.
+### Bước 2 — Chụp RAM máy ảo (trên máy host)
 
-### Giải mã file (Part 3)
+`capture.ps1` điều khiển VMware `vmrun` chụp toàn bộ RAM máy ảo ra `.vmem` từ bên ngoài (mã độc trong VM không can thiệp được). Chụp 1 ảnh baseline lúc máy sạch, rồi chụp định kỳ sau khi kích hoạt mã độc.
+
+```powershell
+$vmx = "C:\...\Win7-VICTIM\Win7-VICTIM.vmx"
+# RAM sạch làm nền để trừ khóa hệ thống:
+.\tools\capture.ps1 -Vmx $vmx -Count 1 -IntervalSec 30 -NoWait -OutDir C:\evidence\np_baseline
+# Sau khi kích hoạt mã độc, chụp 12 lần mỗi 150s (bấm Enter đúng lúc kích hoạt):
+.\tools\capture.ps1 -Vmx $vmx -Count 12 -IntervalSec 150 -OutDir C:\evidence\np_run
+.\tools\capture.ps1 -Vmx $vmx -DryRun                      # chỉ kiểm tra vmrun/VM/ổ đĩa, không chụp
+```
+
+### Bước 3 — Dò khóa AES trong dump (Part 1)
+
+`keyscan` quét dump RAM, tìm vùng nhớ khớp cấu trúc AES key schedule. `--baseline` trừ các khóa đã có trong RAM sạch, chỉ giữ khóa mới do mã độc sinh ra.
+
+```bash
+g++ -O2 -o keyscan tools/keyscan.cpp                       # biên dịch 1 lần
+# quét 1 dump:
+./keyscan dump.vmem --bits 128 --baseline np_baseline/mem_0000s.vmem --out keys.json
+# quét cả loạt dump định kỳ:
+for f in np_run/mem_*.vmem; do
+  b=$(basename "$f" .vmem)
+  ./keyscan "$f" --bits 128 --baseline np_baseline/mem_0000s.vmem \
+            --source "$b" --scope file --out "np_keys/keys128_$b.json"
+done
+```
+
+### Bước 4 — Phân tích phạm vi mã hóa (toàn corpus)
+
+`analyze.py` so từng file đã mã hóa với manifest để phân loại (toàn bộ / 1 MiB đầu / không đụng), suy ra IV thật của từng file, và kiểm chứng khôi phục bằng khóa. Cờ ngắn: `-e` thư mục mã hóa, `-m` manifest, `-k` khóa.
+
+```bash
+python3 tools/analyze.py -e plain -m manifest_bigrun.csv -k a4e7d6834a63030ac6000f2d8a63a14b
+python3 tools/analyze.py -e plain -m manifest_bigrun.csv -k <hex> -j chi_tiet.json   # kèm xuất JSON
+```
+
+### Bước 5 — Giải mã file (Part 3)
+
+`decrypt.py` thử các khóa ứng viên, chọn khóa đúng, giải mã và xuất `report.csv`. Cờ ngắn: `-k` khóa, `-i` thư mục mã hóa, `-p` profile, `-m` manifest, `-o` thư mục ra, `-r` report.
 
 ```bash
 # Có ground truth (profile tự lấy từ file): kiểm tra cả chuỗi, phải khớp SHA-256 100%
-python tools/decrypt.py --keys ground_truth.json
+python tools/decrypt.py -k ground_truth.json
 
-# Khóa dò được từ RAM
-python tools/decrypt.py --keys keys.json --profile overwrite16
+# Khóa dò được từ RAM (NotPetya = profile overwrite16; naming auto tự nhận "keep")
+python tools/decrypt.py -k np_keys/keys128_*.json -i plain -p overwrite16 -m manifest_bigrun.csv -o np_dec
 
 # Giống điều tra thật: không có bản gốc, vá header theo cấu trúc file
-python tools/decrypt.py --keys keys.json --profile overwrite16 --manifest= --patch template
+python tools/decrypt.py -k keys.json -p overwrite16 -m "" --patch template
 ```
 
-Kết quả: file gốc trong `decrypted/` và `report.csv` (DATA_CONTRACT.md mục 8). Lệnh trả exit code 1 nếu còn file chưa giải mã được.
+Kết quả: file gốc trong thư mục `-o` và `report.csv` (DATA_CONTRACT.md mục 8). Lệnh trả exit code 1 nếu còn file chưa giải mã được.
+
+### Công cụ phụ trợ
+
+```bash
+# Chụp cận cảnh 1 file để làm bằng chứng cho báo cáo (size/header/magic/entropy 3 phiên bản):
+python tools/analyze_structure.py --plain plain --locked np_locked --decrypted np_dec --manifest manifest_bigrun.csv
+
+# Cứu file bị hỏng khối padding cuối nhưng nội dung còn nguyên:
+python tools/salvage_tail.py --in file.locked --key <hex> --manifest manifest.csv --out file_cuu
+```
 
 Cách chọn khóa đúng trong hàng trăm khóa ứng viên của keyscan:
 
@@ -166,13 +236,15 @@ Song song với log, mỗi bằng chứng có một **phiếu chain of custody**
 | `DATA_CONTRACT.md` | Khánh Đăng, Minh Hoàng | Xong (v1) |
 | `tools/make_manifest.py` | Khánh Đăng | Xong |
 | `tools/hash_evidence.py` | Khánh Đăng | Xong |
-| `tools/decrypt.py` – profile `prepend`, `overwrite16`, `custom` | Khánh Đăng | Xong, chờ test trên file thật của keyholder |
+| `tools/decrypt.py` – profile `prepend`, `overwrite16`, `custom` | Khánh Đăng | Xong, đã chạy trên dump thật NotPetya |
 | `decrypt.py` – profile `phobos` | Khánh Đăng | Chưa làm (chờ đặc tả, DATA_CONTRACT.md mục 6.3) |
 | `tools/aes_schedule.py` – sinh AES key schedule (verify FIPS-197) | Minh Hoàng | Xong |
-| `tools/keyscan.py` – dò khóa AES trong dump | Minh Hoàng | Xong (known-answer test PASS) |
+| `tools/keyscan.cpp` – dò khóa AES trong dump (bản C++) | Minh Hoàng | Xong (known-answer test PASS) |
+| `tools/analyze.py` – phân tích phạm vi mã hóa toàn corpus | Minh Hoàng | Xong |
+| `tools/analyze_structure.py`, `tools/salvage_tail.py` – công cụ phụ trợ bằng chứng | Minh Hoàng | Xong |
 | `tests/keyholder.py` – sinh test-vector, `--hold` giữ khóa trong RAM | Minh Hoàng | Xong |
-| Script chạy thí nghiệm + chụp RAM | Trung Hải | Chưa làm |
-| Tool tự động chạy cả chuỗi | Trung Hải | Chưa làm |
+| `tools/gen_corpus.ps1` – sinh bộ file mồi quy mô lớn + manifest | Trung Hải | Xong |
+| `tools/capture.ps1` – chụp RAM máy ảo định kỳ (VMware snapshot) | Trung Hải | Xong |
 
 ## Quy tắc an toàn
 

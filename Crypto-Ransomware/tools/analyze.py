@@ -10,8 +10,7 @@ Rồi kiểm chứng bằng khóa:
   - file partial: giải mã 1 MiB đầu bằng IV đó, phần sau giữ nguyên -> so SHA-256 với manifest.
   - IV khác 0 có trùng khối cuối vùng 1 MiB của một file partial khác không (rò trạng thái CBC).
 
-    python3 tools/phantich_mahoa.py --enc /mnt/hgfs/evidence/plain \
-        --manifest /mnt/hgfs/evidence/manifest_bigrun.csv --key a4e7d6834a63030ac6000f2d8a63a14b
+    python3 tools/analyze.py -e plain -m manifest_bigrun.csv -k a4e7d6834a63030ac6000f2d8a63a14b
 """
 import argparse
 import collections
@@ -35,10 +34,10 @@ def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Phân tích hành vi mã hóa trên corpus (NotPetya)")
-    ap.add_argument("--enc", required=True, help="thư mục file đã mã hóa (giữ nguyên tên)")
-    ap.add_argument("--manifest", required=True, help="manifest ground-truth trước khi mã hóa")
-    ap.add_argument("--key", required=True, help="khóa AES-128 (hex) tìm được bằng keyscan")
-    ap.add_argument("--json", help="ghi kết quả từng file ra JSON")
+    ap.add_argument("-e", "--enc", required=True, help="thư mục file đã mã hóa (giữ nguyên tên)")
+    ap.add_argument("-m", "--manifest", required=True, help="manifest ground-truth trước khi mã hóa")
+    ap.add_argument("-k", "--key", required=True, help="khóa AES-128 (hex) tìm được bằng keyscan")
+    ap.add_argument("-j", "--json", help="ghi kết quả từng file ra JSON")
     a = ap.parse_args()
 
     key = bytes.fromhex(a.key)

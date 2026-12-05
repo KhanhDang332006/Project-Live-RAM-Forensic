@@ -4,9 +4,9 @@
 Tương ứng Experiment part 3 của bài báo (mục 3.2.3, 4.3.3, 5.x.3).
 Định dạng đầu vào/đầu ra: DATA_CONTRACT.md mục 4–8.
 
-    python tools/decrypt.py --keys ground_truth.json          # profile lấy từ ground_truth
-    python tools/decrypt.py --keys keys.json --profile overwrite16
-    python tools/decrypt.py --keys keys.json --profile overwrite16 --manifest= --patch template
+    python tools/decrypt.py -k ground_truth.json              # profile lấy từ ground_truth
+    python tools/decrypt.py -k keys.json -p overwrite16
+    python tools/decrypt.py -k keys.json -p overwrite16 -m "" --patch template
                                                                # giống điều tra thật: không có bản gốc
 
 Cách chọn khóa đúng trong hàng trăm khóa ứng viên:
@@ -386,18 +386,18 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Giải mã file bị ransomware mã hóa bằng khóa AES ứng viên (Part 3)")
-    ap.add_argument("--keys", nargs="+", required=True, help="keys.json và/hoặc ground_truth.json")
-    ap.add_argument("--in", dest="src", default="samples/encrypted", help="thư mục chứa file đã mã hóa")
-    ap.add_argument("--profile", choices=sorted(PROFILES) + ["custom"],
+    ap.add_argument("-k", "--keys", nargs="+", required=True, help="keys.json và/hoặc ground_truth.json")
+    ap.add_argument("-i", "--in", dest="src", default="samples/encrypted", help="thư mục chứa file đã mã hóa")
+    ap.add_argument("-p", "--profile", choices=sorted(PROFILES) + ["custom"],
                     help="mặc định: lấy từ trường profile của ground_truth.json")
-    ap.add_argument("--naming", choices=["auto", "keep", "locked", "phobos"], default="auto",
+    ap.add_argument("-n", "--naming", choices=["auto", "keep", "locked", "phobos"], default="auto",
                     help="tên file mã hóa: keep=giữ nguyên (NotPetya/Bad Rabbit), "
                          "phobos=tên.id[..].[email].ext, locked=+.locked (mock/test), auto=tự nhận")
-    ap.add_argument("--manifest", default="manifest.csv", help='viết --manifest= (bỏ trống) để không dùng, giống điều tra thật')
+    ap.add_argument("-m", "--manifest", default="manifest.csv", help='viết -m "" (bỏ trống) để không dùng, giống điều tra thật')
     ap.add_argument("--patch", choices=["auto", "manifest", "template", "none"], default="auto",
                     help="cách vá header khi mất byte đầu (auto: manifest nếu có, không thì template)")
-    ap.add_argument("--out", default="decrypted", help="thư mục ghi file đã giải mã")
-    ap.add_argument("--report", default="report.csv")
+    ap.add_argument("-o", "--out", default="decrypted", help="thư mục ghi file đã giải mã")
+    ap.add_argument("-r", "--report", default="report.csv")
     g = ap.add_argument_group("profile custom")
     g.add_argument("--iv-offset", type=int, default=0, help="vị trí IV, âm = tính từ cuối file")
     g.add_argument("--ct-start", type=int, default=16, help="ciphertext bắt đầu từ byte này")

@@ -13,7 +13,8 @@ param(
   [int]$Seed          = 334,
   [int]$SmallCount    = 4000,   # 2 KB - 100 KB
   [int]$MedCount      = 600,    # 100 KB - 1.5 MB
-  [int]$BigCount      = 40      # 2 MB - 20 MB  (vuot nguong ma hoa mot phan)
+  [int]$BigCount      = 40,     # 2 MB - 20 MB  (vuot nguong ma hoa mot phan)
+  [string]$BaitDir    = ""      # thu muc chua file that mo duoc (demo_bait)
 )
 $ErrorActionPreference = "Stop"
 
@@ -75,6 +76,29 @@ foreach($c in @("Documents/book.zip","Documents/baocao.pdf","Documents/note.doc"
   $script:i++
   $ext = [IO.Path]::GetExtension($c).TrimStart(".")
   Write-Corpus-File $c $ext 40000 ("LABFILE;canary;" + $c + ";")
+}
+
+# --- FILE THAT MO DUOC (demo_bait) ---
+# Copy file that (.doc/.docx/.xls/.xlsx/.ppt/.pptx/.pdf/.txt/.csv) vao corpus + ghi manifest.
+# Mac dinh tim demo_bait cung cap voi DoAn (3 cap tren thu muc tools).
+if(-not $BaitDir){
+  $BaitDir = Join-Path (Split-Path $MyInvocation.MyCommand.Definition) "..\..\..\demo_bait"
+}
+$baitDest = Join-Path $Root "Documents\MoiThat"
+if(Test-Path $BaitDir){
+  New-Item -ItemType Directory -Force $baitDest | Out-Null
+  foreach($bf in (Get-ChildItem $BaitDir -File)){
+    $dst = Join-Path $baitDest $bf.Name
+    Copy-Item $bf.FullName $dst -Force
+    $bytes = [IO.File]::ReadAllBytes($dst)
+    $hash  = HexN $sha.ComputeHash($bytes) 32
+    $relFwd = ("Documents/MoiThat/" + $bf.Name)
+    $ext = $bf.Extension.TrimStart(".")
+    $mf.WriteLine(("{0},{1},{2},{3},{4},{5}" -f $relFwd, $ext, $bytes.Length, $hash, (HexN $bytes 8), (HexN $bytes 16)))
+  }
+  Write-Host ("Da copy {0} file that tu {1}" -f (Get-ChildItem $baitDest -File).Count, $BaitDir)
+} else {
+  Write-Host ("Khong tim thay demo_bait tai {0} - bo qua file that." -f $BaitDir)
 }
 
 $mf.Close()
